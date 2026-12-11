@@ -103,7 +103,7 @@ pub fn run(args: Args) -> i32 {
     #[cfg(target_os = "macos")]
     if shot {
         opts.event_loop_builder = Some(Box::new(|b| {
-            use eframe::egui_winit::winit::platform::macos::EventLoopBuilderExtMacOS;
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
             b.with_activate_ignoring_other_apps(false);
         }));
     }
