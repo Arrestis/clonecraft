@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CloneCraft
+Comment=Find duplicate movies, TV episodes and files, and tidy them up safely
+Exec=clonecraft-gui
+Icon=clonecraft
+Terminal=false
+Categories=Utility;FileTools;AudioVideo;
+Keywords=duplicate;dedupe;movies;tv;plex;jellyfin;

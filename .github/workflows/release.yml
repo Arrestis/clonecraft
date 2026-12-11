@@ -1,0 +1,167 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64 }
+          - { runner: windows-latest, target: i686-pc-windows-msvc, name: windows-x86 }
+          - { runner: windows-11-arm, target: aarch64-pc-windows-msvc, name: windows-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Package
+        shell: pwsh
+        run: |
+          $d = "CloneCraft-${{ matrix.name }}"
+          New-Item -ItemType Directory -Force "dist/$d" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/clonecraft.exe","target/${{ matrix.target }}/release/clonecraft-gui.exe",README.md,LICENSE "dist/$d/"
+          Compress-Archive -Path "dist/$d/*" -DestinationPath "dist/$d.zip"
+          Remove-Item -Recurse "dist/$d"
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: dist/* }
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, name: macos-apple-silicon, min: "11.0" }
+          - { target: x86_64-apple-darwin, name: macos-intel, min: "10.13" }
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.min }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Make the app
+        run: |
+          set -e
+          R=target/${{ matrix.target }}/release
+          A=dist/CloneCraft.app/Contents
+          mkdir -p $A/MacOS $A/Resources dist/icon.iconset
+          cp $R/clonecraft-gui $R/clonecraft $A/MacOS/
+          for s in 16 32 128 256 512; do
+            sips -z $s $s assets/icon-1024.png --out dist/icon.iconset/icon_${s}x${s}.png >/dev/null
+            sips -z $((s*2)) $((s*2)) assets/icon-1024.png --out dist/icon.iconset/icon_${s}x${s}@2x.png >/dev/null
+          done
+          iconutil -c icns dist/icon.iconset -o $A/Resources/CloneCraft.icns
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          cat > $A/Info.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>CloneCraft</string>
+            <key>CFBundleDisplayName</key><string>CloneCraft</string>
+            <key>CFBundleIdentifier</key><string>io.github.arrestis.clonecraft</string>
+            <key>CFBundleVersion</key><string>$V</string>
+            <key>CFBundleShortVersionString</key><string>$V</string>
+            <key>CFBundleExecutable</key><string>clonecraft-gui</string>
+            <key>CFBundleIconFile</key><string>CloneCraft</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>${{ matrix.min }}</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          EOF
+          codesign --force --deep -s - dist/CloneCraft.app
+          cp README.md LICENSE dist/
+          cd dist
+          mkdir pkg && mv CloneCraft.app README.md LICENSE pkg/
+          (cd pkg && ditto -c -k . ../CloneCraft-${{ matrix.name }}.zip)
+          tar -C pkg/CloneCraft.app/Contents/MacOS -czf clonecraft-cli-${{ matrix.name }}.tar.gz clonecraft
+          rm -rf pkg icon.iconset
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: dist/* }
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, arch: x86_64, deb: amd64 }
+          - { runner: ubuntu-22.04-arm, arch: aarch64, deb: arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libgl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev file desktop-file-utils
+      - uses: taiki-e/install-action@v2
+        with: { tool: "cargo-deb,cargo-generate-rpm" }
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - name: Package
+        run: |
+          set -e
+          V=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          N=CloneCraft-linux-${{ matrix.arch }}
+          mkdir -p dist
+          cargo deb --no-build --no-strip -o dist/clonecraft_${V}_${{ matrix.deb }}.deb
+          cargo generate-rpm -o dist/clonecraft-${V}.${{ matrix.arch }}.rpm
+          mkdir -p $N && cp target/release/clonecraft target/release/clonecraft-gui assets/clonecraft.desktop README.md LICENSE $N/ && cp assets/icon-256.png $N/clonecraft.png
+          tar -czf dist/$N.tar.gz $N
+          # AppImage
+          D=AppDir
+          mkdir -p $D/usr/bin $D/usr/share/applications $D/usr/share/icons/hicolor/256x256/apps
+          cp target/release/clonecraft target/release/clonecraft-gui $D/usr/bin/
+          cp assets/clonecraft.desktop $D/ && cp assets/clonecraft.desktop $D/usr/share/applications/
+          cp assets/icon-256.png $D/clonecraft.png && cp assets/icon-256.png $D/usr/share/icons/hicolor/256x256/apps/clonecraft.png
+          ln -s usr/bin/clonecraft-gui $D/AppRun
+          curl -sSfL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage
+          chmod +x appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 ARCH=${{ matrix.arch }} ./appimagetool --no-appstream $D dist/CloneCraft-${{ matrix.arch }}.AppImage
+      - uses: actions/upload-artifact@v4
+        with: { name: "linux-${{ matrix.arch }}", path: dist/* }
+
+  linux-cli:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl, armv7-unknown-linux-musleabihf, i686-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - uses: mlugg/setup-zig@v2
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-zigbuild }
+      - run: cargo zigbuild --release --locked --no-default-features --bin clonecraft --target ${{ matrix.target }}
+      - run: |
+          mkdir -p dist
+          A=$(echo ${{ matrix.target }} | cut -d- -f1)
+          tar -C target/${{ matrix.target }}/release -czf dist/clonecraft-cli-linux-$A-musl.tar.gz clonecraft
+      - uses: actions/upload-artifact@v4
+        with: { name: "cli-${{ matrix.target }}", path: dist/* }
+
+  release:
+    needs: [windows, macos, linux, linux-cli]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - run: cd dist && sha256sum * > SHA256SUMS.txt && ls -la
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            Downloads for Windows 10 and 11 (64-bit, 32-bit and ARM), macOS (Apple silicon and Intel) and Linux (x86_64 and ARM64 as .deb, .rpm, AppImage and .tar.gz, plus static command-line builds for any distro, including ARMv7 and 32-bit).
+            The builds are not code-signed: on Windows choose "More info > Run anyway"; on macOS right-click the app and choose Open the first time.
